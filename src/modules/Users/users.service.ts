@@ -1,69 +1,85 @@
-import bcrypt from "bcryptjs";
+import bcrypt from "bcrypt";
 import { pool } from "../../config/db";
+import { autoReturnExpiredBookings } from "../Bookings/bookings.service";
 
-const createUser = async (payLoad: Record<string, unknown>) => {
-  const { name, email, password, phone, role } = payLoad;
-  const hashedPass = await bcrypt.hash(password as string, 15);
-  const email_lowerCase = String(email).toLowerCase();
-  const result = await pool.query(
-    `INSERT INTO users(name, email, password, phone, role) VALUES($1,$2,$3,$4,$5) RETURNING *`,
-    [name, email_lowerCase, hashedPass, phone, role]
-  );
-  delete result.rows[0].password;
-  return result;
+const USER_COLUMNS = "id, name, email, phone, role";
+
+export interface UpdateUserPayload {
+    name?: string;
+    email?: string;
+    password?: string;
+    phone?: string;
+    role?: string;
+}
+
+const getAllUsers = async () => {
+    const result = await pool.query(
+        `SELECT ${USER_COLUMNS} FROM users ORDER BY id`
+    );
+    return result.rows;
 };
 
-const getAllUser = async () => {
-  const result = await pool.query(`SELECT * FROM users`);
-  return result;
+const updateUser = async (id: number, payload: UpdateUserPayload) => {
+    const fields: string[] = [];
+    const values: unknown[] = [];
+
+    if (payload.name !== undefined) {
+        values.push(payload.name);
+        fields.push(`name = $${values.length}`);
+    }
+    if (payload.email !== undefined) {
+        values.push(payload.email.toLowerCase());
+        fields.push(`email = $${values.length}`);
+    }
+    if (payload.password !== undefined) {
+        values.push(await bcrypt.hash(payload.password, 10));
+        fields.push(`password = $${values.length}`);
+    }
+    if (payload.phone !== undefined) {
+        values.push(payload.phone);
+        fields.push(`phone = $${values.length}`);
+    }
+    if (payload.role !== undefined) {
+        values.push(payload.role);
+        fields.push(`role = $${values.length}`);
+    }
+
+    if (fields.length === 0) {
+        const existing = await pool.query(
+            `SELECT ${USER_COLUMNS} FROM users WHERE id = $1`,
+            [id]
+        );
+        return existing.rows[0] ?? null;
+    }
+
+    values.push(id);
+    const result = await pool.query(
+        `UPDATE users SET ${fields.join(", ")}
+         WHERE id = $${values.length}
+         RETURNING ${USER_COLUMNS}`,
+        values
+    );
+    return result.rows[0] ?? null;
 };
 
-const getSingleUser = async (id: string) => {
-  const result = await pool.query(`SELECT * FROM users WHERE id=$1`, [id]);
-  delete result.rows[0].password;
-  return result;
+const deleteUser = async (id: number) => {
+    await autoReturnExpiredBookings();
+
+    const user = await pool.query(`SELECT id FROM users WHERE id = $1`, [id]);
+    if (user.rows.length === 0) {
+        return { status: "not_found" as const };
+    }
+
+    const activeBookings = await pool.query(
+        `SELECT id FROM bookings WHERE customer_id = $1 AND status = 'active'`,
+        [id]
+    );
+    if (activeBookings.rows.length > 0) {
+        return { status: "has_active_bookings" as const };
+    }
+
+    await pool.query(`DELETE FROM users WHERE id = $1`, [id]);
+    return { status: "deleted" as const };
 };
 
-const updateUser = async (payLoad: Record<string, unknown>, id: string) => {
-  const { name, email, password, phone, role } = payLoad;
-
-  const hashedPass = await bcrypt.hash(password as string, 15);
-
-  const result = await pool.query(
-    `UPDATE users SET name=$1, email=$2,password=$3 ,phone=$4, role=$5 WHERE id=$6 RETURNING *`,
-    [name, email, hashedPass, phone, role, id]
-  );
-
-  return result;
-};
-
-const deleteUser = async (id: string) => {
-  const activeBookings = await pool.query(
-    `SELECT * FROM bookings WHERE customer_id=$1 AND status='active'`,
-    [id]
-  );
-
-  if (activeBookings.rows.length > 0) {
-    return { success: false, msg: "Cannot delete user with active bookings" };
-  }
-
-  const result = await pool.query(`DELETE FROM users WHERE id=$1 RETURNING *`, [
-    id,
-  ]);
-
-  if (result.rows.length === 0) {
-    return { success: false, msg: "User not found" };
-  }
-
-  delete result.rows[0].password;
-
-  return { success: true, data: result.rows[0] };
-};
-
-export const userServices = {
-  createUser,
-  getAllUser,
-  getSingleUser,
-  updateUser,
-  deleteUser,
-};
+export const userServices = { getAllUsers, updateUser, deleteUser };
