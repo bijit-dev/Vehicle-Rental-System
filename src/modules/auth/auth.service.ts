@@ -1,45 +1,65 @@
-
-import bcrypt from "bcryptjs";
-import { pool } from "../../config/db";
+import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-import envConfigs from "../../config";
-import { userServices } from "../Users/users.service";
+import { pool } from "../../config/db";
+import config from "../../config";
 
-const signup = async (payLoad: Record<string, unknown>) => {
-    const result = await userServices.createUser(payLoad);
-    return result;
+export interface SignupPayload {
+    name: string;
+    email: string;
+    password: string;
+    phone: string;
+    role: "admin" | "customer";
+}
+
+const signup = async (payload: SignupPayload) => {
+    const hashedPassword = await bcrypt.hash(payload.password, 10);
+    const result = await pool.query(
+        `INSERT INTO users (name, email, password, phone, role)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, name, email, phone, role`,
+        [
+            payload.name,
+            payload.email.toLowerCase(),
+            hashedPassword,
+            payload.phone,
+            payload.role,
+        ]
+    );
+    return result.rows[0];
 };
 
-const signin = async (payLoad: Record<string, unknown>) => {
-    const { email, password } = payLoad;
-    const email_lowerCase = String(email).toLowerCase();
-    const result = await pool.query(`SELECT * FROM users WHERE email=$1`, [
-        email_lowerCase,
+const signin = async (email: string, password: string) => {
+    const result = await pool.query(`SELECT * FROM users WHERE email = $1`, [
+        email.toLowerCase(),
     ]);
 
     if (result.rows.length === 0) {
-        return { false: true, message: "User not found" };
+        return null;
     }
 
     const user = result.rows[0];
-    const comparePass = await bcrypt.compare(password as string, user.password);
+    const isPasswordValid = await bcrypt.compare(password, user.password);
 
-    if (!comparePass) {
-        return { success: false, message: "Invalid password" };
+    if (!isPasswordValid) {
+        return null;
     }
-    const JWT_SECRET = envConfigs.jwtSecret;
 
     const token = jwt.sign(
         { id: user.id, name: user.name, email: user.email, role: user.role },
-        JWT_SECRET as string,
+        config.jwtSecret as string,
         { expiresIn: "2d" }
     );
 
-    delete user.password;
-    return { token, user };
+    return {
+        token,
+        user: {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            phone: user.phone,
+            role: user.role,
+        },
+    };
 };
 
-export const authService = {
-    signup,
-    signin,
-};
+export const authService = { signup, signin };

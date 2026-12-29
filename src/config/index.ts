@@ -1,13 +1,12 @@
-import dotenv from "dotenv"
-import path from "path"
+import dotenv from "dotenv";
+import path from "path";
 
-dotenv.config({ path: path.join(process.cwd(), ".env") })
+dotenv.config({ path: path.join(process.cwd(), ".env") });
 
-
-const config ={
+const config = {
     connection_str: process.env.CONNECTION_STR,
     jwtSecret: process.env.JWT_SECRET,
-    port: process.env.PORT
-}
+    port: Number(process.env.PORT) || 5000,
+};
 
 export default config;

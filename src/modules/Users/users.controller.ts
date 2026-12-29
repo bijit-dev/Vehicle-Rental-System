@@ -1,160 +1,98 @@
 import { Request, Response } from "express";
-import { userServices } from "./users.service";
+import { userServices, UpdateUserPayload } from "./users.service";
+import { isUniqueViolation, sendError, sendSuccess } from "../../utils/response";
 
-const createUser = async (req: Request, res: Response) => {
+const getAllUsers = async (req: Request, res: Response) => {
     try {
-        const { role, password } = req.body;
-        const roles = ["admin", "customer"];
-
-        if (!roles.includes(role) || password.length < 6) {
-            res.status(400).json({
-                success: false,
-                role_error: `roles can only be -> ${roles.join(",")}`,
-                password_error: `password cannot be less than 6 characters`,
-            });
-            return;
-        }
-
-        const result = await userServices.createUser(req.body);
-        res.status(201).json({
-            success: true,
-            msg: "User Created successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
-    }
-};
-
-const getAllUser = async (req: Request, res: Response) => {
-    try {
-        const result = await userServices.getAllUser();
-        res.status(200).json({
-            success: true,
-            msg: "All Users Fetched Successfully",
-            data: result.rows,
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
-    }
-};
-
-const getSingleUser = async (req: Request, res: Response) => {
-    try {
-        const loggedInUser = req.user;
-        if (
-            loggedInUser?.role !== "admin" &&
-            loggedInUser?.id !== Number(req.params.userId)
-        ) {
-            return res.status(403).json({
-                success: false,
-                msg: "Forbidden! You can only view your own profile.",
-            });
-        }
-
-        const result = await userServices.getSingleUser(
-            req.params.userId as string
-        );
-
-        if (result.rows.length === 0) {
-            res.status(404).json({
-                success: false,
-                msg: "User Not Found",
-            });
-        }
-        res.status(200).json({
-            success: true,
-            msg: "User Fetched Successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        const users = await userServices.getAllUsers();
+        return sendSuccess(res, 200, "Users retrieved successfully", users);
+    } catch {
+        return sendError(res, 500, "Internal server error");
     }
 };
 
 const updateUser = async (req: Request, res: Response) => {
     try {
         const loggedInUser = req.user;
-        const userToUpdate = req.params.userId;
+        const userIdToUpdate = Number(req.params.userId);
 
-        if (loggedInUser?.role === "customer" && loggedInUser.id != Number(userToUpdate)) {
-            return res.status(403).json({
-                success: false,
-                msg: "Forbidden! You can only update your own profile.",
-            });
+        if (!loggedInUser) {
+            return sendError(res, 401, "Unauthorized: token is missing");
         }
 
-        const result = await userServices.updateUser(
-            req.body,
-            userToUpdate as string
-        );
-
-        if (result.rows.length === 0) {
-            res.status(404).json({
-                success: false,
-                msg: "User Not Found",
-            });
+        if (loggedInUser.role === "customer" && loggedInUser.id !== userIdToUpdate) {
+            return sendError(
+                res,
+                403,
+                "Forbidden: you can only update your own profile"
+            );
         }
 
-        res.status(200).json({
-            success: true,
-            msg: "User Updated Successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        const body = req.body ?? {};
+        const payload: UpdateUserPayload = {};
+
+        if (body.name !== undefined) payload.name = String(body.name);
+        if (body.phone !== undefined) payload.phone = String(body.phone);
+
+        if (body.email !== undefined) {
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email))) {
+                return sendError(res, 400, "Invalid email address");
+            }
+            payload.email = String(body.email);
+        }
+
+        if (body.password !== undefined) {
+            if (typeof body.password !== "string" || body.password.length < 6) {
+                return sendError(
+                    res,
+                    400,
+                    "Password must be at least 6 characters long"
+                );
+            }
+            payload.password = body.password;
+        }
+
+        // Only an admin can change a user's role. A customer's role
+        // in the request body is ignored, so customers cannot
+        // promote themselves to admin.
+        if (body.role !== undefined && loggedInUser.role === "admin") {
+            if (!["admin", "customer"].includes(body.role)) {
+                return sendError(
+                    res,
+                    400,
+                    "Role must be either 'admin' or 'customer'"
+                );
+            }
+            payload.role = String(body.role);
+        }
+
+        const user = await userServices.updateUser(userIdToUpdate, payload);
+        if (!user) {
+            return sendError(res, 404, "User not found");
+        }
+        return sendSuccess(res, 200, "User updated successfully", user);
+    } catch (error) {
+        if (isUniqueViolation(error)) {
+            return sendError(res, 400, "User with this email already exists");
+        }
+        return sendError(res, 500, "Internal server error");
     }
 };
 
 const deleteUser = async (req: Request, res: Response) => {
     try {
-        const loggedInUser = req.user;
+        const result = await userServices.deleteUser(Number(req.params.userId));
 
-        if (!loggedInUser || loggedInUser.role !== "admin") {
-            return res.status(403).json({
-                success: false,
-                msg: "Forbidden! Only admin can delete users.",
-            });
+        if (result.status === "not_found") {
+            return sendError(res, 404, "User not found");
         }
-
-        const result = await userServices.deleteUser(req.params.userId as string);
-
-        if (!result.success) {
-            res.status(400).json({
-                success: false,
-                msg: result.msg,
-            });
+        if (result.status === "has_active_bookings") {
+            return sendError(res, 400, "Cannot delete user with active bookings");
         }
-
-        res.status(200).json({
-            success: true,
-            msg: "User Deleted Successfully",
-            data: result.data,
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        return sendSuccess(res, 200, "User deleted successfully");
+    } catch {
+        return sendError(res, 500, "Internal server error");
     }
 };
 
-export const usersController = {
-    createUser,
-    getAllUser,
-    getSingleUser,
-    updateUser,
-    deleteUser,
-};
+export const usersController = { getAllUsers, updateUser, deleteUser };
