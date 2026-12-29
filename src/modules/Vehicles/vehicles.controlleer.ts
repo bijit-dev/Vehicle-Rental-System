@@ -1,146 +1,171 @@
 import { Request, Response } from "express";
-import { vehicleServices } from "./vehicles.service";
+import { vehicleServices, VehiclePayload } from "./vehicles.service";
+import { isUniqueViolation, sendError, sendSuccess } from "../../utils/response";
 
-const postVehicle = async (req: Request, res: Response) => {
-    try {
-        const { type, availability_status, daily_rent_price } = req.body;
-        const types = ["car", "bike", "van", "SUV"];
-        const status = ["available", "booked"];
+const VEHICLE_TYPES = ["car", "bike", "van", "SUV"];
+const AVAILABILITY_STATUSES = ["available", "booked"];
 
+const validateVehicleFields = (
+    payload: VehiclePayload,
+    requireAll: boolean
+): string | null => {
+    if (requireAll) {
         if (
-            !types.includes(type) ||
-            !status.includes(availability_status.toLowerCase()) ||
-            daily_rent_price <= 0
+            !payload.vehicle_name ||
+            !payload.type ||
+            !payload.registration_number ||
+            payload.daily_rent_price === undefined ||
+            !payload.availability_status
         ) {
-            res.status(400).json({
-                success: false,
-                type_error: `types can only be: ${types.join(", ")}`,
-                status_error: `status can only be: ${status.join(", ")}`,
-                rent_error: "Rent cannot be less then 0 (negetive)!",
-            });
-            return;
+            return "Vehicle name, type, registration number, daily rent price and availability status are required";
+        }
+    }
+
+    if (payload.type !== undefined && !VEHICLE_TYPES.includes(payload.type)) {
+        return "Type must be one of 'car', 'bike', 'van' or 'SUV'";
+    }
+
+    if (
+        payload.availability_status !== undefined &&
+        !AVAILABILITY_STATUSES.includes(payload.availability_status)
+    ) {
+        return "Availability status must be either 'available' or 'booked'";
+    }
+
+    if (
+        payload.daily_rent_price !== undefined &&
+        (typeof payload.daily_rent_price !== "number" ||
+            Number.isNaN(payload.daily_rent_price) ||
+            payload.daily_rent_price <= 0)
+    ) {
+        return "Daily rent price must be a positive number";
+    }
+
+    return null;
+};
+
+const normalizePayload = (body: Record<string, unknown>): VehiclePayload => ({
+    vehicle_name:
+        body.vehicle_name !== undefined ? String(body.vehicle_name) : undefined,
+    type: body.type !== undefined ? String(body.type) : undefined,
+    registration_number:
+        body.registration_number !== undefined
+            ? String(body.registration_number)
+            : undefined,
+    daily_rent_price:
+        body.daily_rent_price !== undefined
+            ? Number(body.daily_rent_price)
+            : undefined,
+    availability_status:
+        body.availability_status !== undefined
+            ? String(body.availability_status).toLowerCase()
+            : undefined,
+});
+
+const createVehicle = async (req: Request, res: Response) => {
+    try {
+        const payload = normalizePayload(req.body ?? {});
+        const validationError = validateVehicleFields(payload, true);
+        if (validationError) {
+            return sendError(res, 400, validationError);
         }
 
-        const result = await vehicleServices.postVehicle(req.body);
-        res.status(201).json({
-            success: true,
-            msg: "Vehicle created successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        const vehicle = await vehicleServices.createVehicle(
+            payload as Required<VehiclePayload>
+        );
+        return sendSuccess(res, 201, "Vehicle created successfully", vehicle);
+    } catch (error) {
+        if (isUniqueViolation(error)) {
+            return sendError(
+                res,
+                400,
+                "Vehicle with this registration number already exists"
+            );
+        }
+        return sendError(res, 500, "Internal server error");
     }
 };
 
 const getAllVehicles = async (req: Request, res: Response) => {
     try {
-        const result = await vehicleServices.getAllVehicles();
-        
-        if (result.rows.length === 0) {
-            res.status(200).json({
-            success: true,
-            "message": "No vehicles found",
-            data: result.rows,
-        });
+        const vehicles = await vehicleServices.getAllVehicles();
+        if (vehicles.length === 0) {
+            return sendSuccess(res, 200, "No vehicles found", []);
         }
-        
-        res.status(200).json({
-            success: true,
-            msg: "All Vehicles Fetched Successfully",
-            data: result.rows,
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        return sendSuccess(res, 200, "Vehicles retrieved successfully", vehicles);
+    } catch {
+        return sendError(res, 500, "Internal server error");
     }
 };
 
-const getSingleVehicle = async (req: Request, res: Response) => {
+const getVehicleById = async (req: Request, res: Response) => {
     try {
-        const result = await vehicleServices.getSingleVehicle(
-            req.params.vehicleId as string
+        const vehicle = await vehicleServices.getVehicleById(
+            Number(req.params.vehicleId)
         );
-
-        if (result.rows.length === 0) {
-            res.status(404).json({
-                success: false,
-                msg: "Vehicle Not Found",
-            });
+        if (!vehicle) {
+            return sendError(res, 404, "Vehicle not found");
         }
-        res.status(200).json({
-            success: true,
-            msg: "Vehicle Fetched Successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        return sendSuccess(res, 200, "Vehicle retrieved successfully", vehicle);
+    } catch {
+        return sendError(res, 500, "Internal server error");
+    }
+};
+
+const updateVehicle = async (req: Request, res: Response) => {
+    try {
+        const payload = normalizePayload(req.body ?? {});
+        const validationError = validateVehicleFields(payload, false);
+        if (validationError) {
+            return sendError(res, 400, validationError);
+        }
+
+        const vehicle = await vehicleServices.updateVehicle(
+            Number(req.params.vehicleId),
+            payload
+        );
+        if (!vehicle) {
+            return sendError(res, 404, "Vehicle not found");
+        }
+        return sendSuccess(res, 200, "Vehicle updated successfully", vehicle);
+    } catch (error) {
+        if (isUniqueViolation(error)) {
+            return sendError(
+                res,
+                400,
+                "Vehicle with this registration number already exists"
+            );
+        }
+        return sendError(res, 500, "Internal server error");
     }
 };
 
 const deleteVehicle = async (req: Request, res: Response) => {
     try {
         const result = await vehicleServices.deleteVehicle(
-            req.params.vehicleId as string
+            Number(req.params.vehicleId)
         );
 
-        if (!result.success) {
-            return res.status(400).json({
-                success: false,
-                msg: result.msg,
-            });
+        if (result.status === "not_found") {
+            return sendError(res, 404, "Vehicle not found");
         }
-
-        res.status(200).json({
-            success: true,
-            msg: "Vehicle deleted Successfully"
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
-    }
-};
-
-const updateVehicle = async (req: Request, res: Response) => {
-    try {
-        const result = await vehicleServices.updateVehicle(
-            req.body,
-            req.params.vehicleId as string
-        );
-
-        if (result.rows.length === 0) {
-            res.status(404).json({
-                success: false,
-                msg: "Vehicle Not Found",
-            });
+        if (result.status === "has_active_bookings") {
+            return sendError(
+                res,
+                400,
+                "Cannot delete vehicle with active bookings"
+            );
         }
-
-        res.status(200).json({
-            success: true,
-            msg: "Vehicle Updated Successfully",
-            data: result.rows[0],
-        });
-    } catch (err: any) {
-        res.status(500).json({
-            success: false,
-            msg: err.message,
-        });
+        return sendSuccess(res, 200, "Vehicle deleted successfully");
+    } catch {
+        return sendError(res, 500, "Internal server error");
     }
 };
 
 export const vehicleControllers = {
-    postVehicle,
+    createVehicle,
     getAllVehicles,
-    getSingleVehicle,
-    deleteVehicle,
+    getVehicleById,
     updateVehicle,
+    deleteVehicle,
 };
