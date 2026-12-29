@@ -1,47 +1,29 @@
-import express, { NextFunction, Request, Response } from 'express'
-import config from './config';
-import initDB, { pool } from './config/db';
-import logger from './middleware/auth';
-import { usersRoute } from './modules/Users/user.route';
-import { authRoute } from './modules/auth/auth.route';
-import { bookingRoute } from './modules/Bookings/bookings.route';
-import { vehiclesRoute } from './modules/Vehicles/vehicles.route';
+import express, { Request, Response } from "express";
+import { authRoute } from "./modules/auth/auth.route";
+import { usersRoute } from "./modules/Users/user.route";
+import { vehiclesRoute } from "./modules/Vehicles/vehicles.route";
+import { bookingRoute } from "./modules/Bookings/bookings.route";
+import { sendError } from "./utils/response";
 
-const app = express()
+const app = express();
 
-
-// parser 
 app.use(express.json());
-app.use(express.urlencoded());
+app.use(express.urlencoded({ extended: true }));
 
-initDB();
+app.get("/", (req: Request, res: Response) => {
+    res.status(200).json({
+        success: true,
+        message: "Vehicle Rental System API is running",
+    });
+});
 
-app.get('/', (req: Request, res: Response) => {
-    res.send('Hello World! next level programer')
-})
-
-// auth api 
 app.use("/api/v1/auth", authRoute);
-app.use("/api/v1/auth", authRoute);
-
-// users api
 app.use("/api/v1/users", usersRoute);
-
-// vehicles api
 app.use("/api/v1/vehicles", vehiclesRoute);
-
-// bookings api
 app.use("/api/v1/bookings", bookingRoute);
 
-
 app.use((req: Request, res: Response) => {
-    res.status(404).json({
-        success: false,
-        status: 201,
-        message: "Route not found",
-        // path: req.path,
-        path: req.originalUrl,
-    })
-})
+    sendError(res, 404, "Route not found");
+});
 
 export default app;
